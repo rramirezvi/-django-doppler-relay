@@ -8,7 +8,7 @@ import csv
 import io
 import logging
 from .models import EmailMessage
-from .services.doppler_relay import DopplerRelayClient, DopplerRelayError
+from .services.doppler_relay import DopplerRelayClient, DopplerRelayError, is_account_unavailable_error
 from .services.operator_permissions import can_operate_bulk_sends
 
 logger = logging.getLogger(__name__)
@@ -143,7 +143,7 @@ def process_bulk_template_send(template_id, recipients, subject=None, adj_list=N
             raise ValueError(f"Error procesando adjuntos: {str(e)}")
 
             # Procesamos cada destinatario individualmente
-    for recipient in recipients:
+    for index, recipient in enumerate(recipients):
         try:
             # Validar email del destinatario
             email = str(recipient["email"]).strip()
@@ -218,6 +218,22 @@ def process_bulk_template_send(template_id, recipients, subject=None, adj_list=N
             logger.warning('Error Doppler para %s: %s', recipient["email"], str(e))
             if hasattr(e, "payload"):
                 logger.debug("Payload de error Doppler: %s", e.payload)
+            if is_account_unavailable_error(e):
+                pending = recipients[index + 1:]
+                logger.error(
+                    "Doppler rechazo la cuenta; se cancela el envio de %s destinatarios restantes",
+                    len(pending),
+                )
+                skip_reason = f"No enviado: Doppler rechazo la cuenta. {e}"
+                for remaining in pending:
+                    resultados.append({
+                        "email": remaining.get("email"),
+                        "status": "error",
+                        "error": skip_reason,
+                        "skipped": True,
+                        "variables": remaining.get("variables", {}),
+                    })
+                break
 
         except Exception as e:
             error_info = {
