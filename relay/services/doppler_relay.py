@@ -91,6 +91,28 @@ class DopplerRelayError(RuntimeError):
         self.payload = payload
 
 
+# HTTP statuses that reject the whole account (credentials or quota), not a
+# single message: every later request will fail the same way.
+ACCOUNT_UNAVAILABLE_STATUSES = frozenset({401, 402, 403})
+ACCOUNT_CLOSED_TITLE = "account is closed"
+
+
+def is_account_unavailable_error(exc: BaseException) -> bool:
+    """Return True when Doppler rejected the account itself.
+
+    Retrying such an error or sending to the next recipient cannot succeed,
+    so callers should stop instead of looping over the remaining work.
+    """
+    if not isinstance(exc, DopplerRelayError):
+        return False
+    if exc.status in ACCOUNT_UNAVAILABLE_STATUSES:
+        return True
+    payload = exc.payload if isinstance(exc.payload, dict) else {}
+    response = payload.get("response")
+    title = response.get("title") if isinstance(response, dict) else None
+    return isinstance(title, str) and title.strip().lower() == ACCOUNT_CLOSED_TITLE
+
+
 class DopplerRelayClient:
     def __init__(self, *, api_key: str | None = None, base_url: str | None = None, auth_scheme: str | None = None, timeout: int | None = None, max_attempts: int = 3):
         cfg = settings.DOPPLER_RELAY
@@ -276,6 +298,10 @@ class DopplerRelayClient:
                     type(e).__name__,
                     str(e),
                 )
+
+                if is_account_unavailable_error(e):
+                    logger.error("Doppler rechazo la cuenta; no se reintenta")
+                    break
 
                 if retry_count < max_retries:
                     # Calcular tiempo de espera exponencial
